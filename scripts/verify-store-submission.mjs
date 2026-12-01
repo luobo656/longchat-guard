@@ -10,7 +10,7 @@ const expected = {
   zh_TW: { suffix: 'zh-TW', title: 'LongChat Guard · 長對話預警', shortHeading: '簡短說明', longHeading: '詳細說明', singleHeading: '單一用途' }
 }
 const manifest = json('dist/manifest.json')
-if (manifest.version !== '4.3.0' || json('package.json').version !== manifest.version) fail('version_mismatch')
+if (manifest.version !== '4.4.2' || json('package.json').version !== manifest.version) fail('version_mismatch')
 if (manifest.manifest_version !== 3) fail('not_mv3')
 if (JSON.stringify(manifest.permissions) !== JSON.stringify(['storage', 'debugger'])) fail('permission_mismatch')
 if (JSON.stringify(manifest.host_permissions) !== JSON.stringify(['https://chatgpt.com/*'])) fail('host_permission_mismatch')
@@ -67,4 +67,4 @@ for (const [path, archivalLabel] of [
   const html = text(path)
   if (!html.includes('"softwareVersion": "4.3.0"') || !html.includes(archivalLabel)) fail(`site_not_current:${path}`)
 }
-console.log('Store preflight passed: 4.3.0, approved icons, 3 locales, 6 listings, permission/privacy copy, archived screenshots.')
+console.log('Store preflight passed: 4.4.2 build, approved icons, 3 locales, 6 listings, permission/privacy copy, archived screenshots.')

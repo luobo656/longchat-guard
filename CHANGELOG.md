@@ -1,5 +1,33 @@
 # Changelog
 
+## 4.4.2 - 2026-12-01
+
+- Aligned Manual Estimate risk labels, status-dot colors, and risk-bar indicators using the same alert-limit position.
+- Standardized risk bands: Lower risk below 60%, Long from 60%, Near risk from 80%, and High risk at 100% or above of the alert limit.
+- Preserved automatic preview refresh when copying the current chat estimate into Reference Load.
+
+## 4.4.1 - Manual estimate preview refresh
+
+- Fixed the Manual Estimate preview not refreshing immediately after copying the current chat estimate into Reference Load.
+- Estimated Limit and Alert at now recalculate immediately without requiring a dropdown change.
+- Existing settings and stored conversation data remain unchanged.
+
+## 4.4.0 - Manual estimate fallback
+
+- Added configurable Manual Estimate mode for long conversations where full-history calibration cannot complete.
+- Allowed a fully measured chat to be saved as the baseline reference.
+- Added configurable multiplier and alert-threshold controls, persisted locally.
+- Kept automatic calibration as the default path and labelled manual results as heuristic estimates.
+- Allowed manual risk calculation with partial current-chat measurements only when a current ledger/load exists.
+- Kept unavailable measurements and environment mismatches in an unknown state.
+
+## 4.3.1 - Diagnostic build
+
+- Reused the exact scroll container selected and moved by automatic browser-input preparation when scanning conversation history.
+- Added structural alignment diagnostics, including failure class, overlap and window counts, retry step, and scroll-surface hint, without recording message text.
+- Preserved fail-closed full-history verification: no calibration is saved when continuity cannot be proven.
+
+
 ## 2.1.1 - 2026-10-08
 
 - Removed the obsolete diagnostic-export persistence infrastructure from the production content script and added one-time cleanup of legacy diagnostic storage keys during extension install/update.
