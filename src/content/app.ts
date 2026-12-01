@@ -36,6 +36,7 @@ import {
 } from '../core/storage'
 import type {
   CalibrationState,
+  ManualCalibrationSettings,
   ObservedMessageRecord,
   PersistedConversationLedger,
   RiskAssessment,
@@ -176,7 +177,7 @@ export async function startGuard(): Promise<void> {
   const renderUnavailable = (
     calibrationState: CalibrationState
   ): void => {
-    ui.showUnavailable(calibrationState)
+    ui.showUnavailable(calibrationState, latestState.settings.manualCalibration)
   }
 
   const renderCurrentUiFromState = (): void => {
@@ -220,20 +221,29 @@ export async function startGuard(): Promise<void> {
         : {}),
       ...(summary.growthReserveReady
         ? { growthReserve: summary.growthReserve }
+        : {}),
+      ...(latestState.settings.manualCalibration
+        ? { manualCalibration: latestState.settings.manualCalibration }
         : {})
     })
     const control =
       latestState.conversationControls[conversationKey] ?? {}
     renderUiModel({
         conversationKey,
+        currentEstimatedLoad: ledger.currentEstimatedLoad,
+        ...(latestState.settings.manualCalibration
+          ? { manualCalibration: latestState.settings.manualCalibration }
+          : {}),
         measurementState,
         calibrationState,
         environmentConfidence,
         riskState: risk.state,
         referencePositionScore: risk.referencePositionScore,
         trackAvailable:
-          measurementIsUsable(measurementState) &&
-          calibrationIsUsable(calibrationState),
+          latestState.settings.manualCalibration?.enabled === true
+            ? measurementState !== 'unavailable' && ledger.currentEstimatedLoad > 0
+            : measurementIsUsable(measurementState) &&
+              calibrationIsUsable(calibrationState),
         growthReserveReady: summary.growthReserveReady,
         muted: control.muted ?? false,
         pendingFailureConfirmation:
@@ -424,6 +434,17 @@ export async function startGuard(): Promise<void> {
             )
           : t('toastFailureIgnored', 'This event was ignored.')
       )
+    },
+
+    onSaveManualCalibration: (settings: ManualCalibrationSettings) => {
+      void runAction(
+        () => sendBackground({ type: 'guard.updateManualCalibration', settings }),
+        settings.enabled
+          ? 'Manual estimate enabled. Risk alerts now use your chosen reference.'
+          : 'Manual estimate disabled. Automatic calibration remains active.'
+      ).then((saved) => {
+        if (saved) ui.closeManualSettings()
+      })
     },
 
     onAcceptPrivacyConsent: () => {
@@ -906,6 +927,9 @@ export async function startGuard(): Promise<void> {
             : {}),
           ...(summary.growthReserveReady
             ? { growthReserve: summary.growthReserve }
+            : {}),
+          ...(latestState.settings.manualCalibration
+            ? { manualCalibration: latestState.settings.manualCalibration }
             : {})
         })
       const control =
@@ -934,6 +958,10 @@ export async function startGuard(): Promise<void> {
       if (!routeStillCurrent()) return
       renderUiModel({
           conversationKey,
+          currentEstimatedLoad: ledger.currentEstimatedLoad,
+          ...(latestState.settings.manualCalibration
+          ? { manualCalibration: latestState.settings.manualCalibration }
+          : {}),
           measurementState,
           calibrationState,
           environmentConfidence,
@@ -941,8 +969,10 @@ export async function startGuard(): Promise<void> {
           referencePositionScore:
             effectiveRisk.referencePositionScore,
           trackAvailable:
-            measurementIsUsable(measurementState) &&
-            calibrationIsUsable(calibrationState),
+            latestState.settings.manualCalibration?.enabled === true
+              ? measurementState !== 'unavailable' && ledger.currentEstimatedLoad > 0
+              : measurementIsUsable(measurementState) &&
+                calibrationIsUsable(calibrationState),
           growthReserveReady: summary.growthReserveReady,
           muted: effectiveControl.muted ?? false,
           pendingFailureConfirmation,
@@ -991,12 +1021,15 @@ export async function startGuard(): Promise<void> {
       // The user's action starts the read immediately. The shield must stay
       // hit-test transparent over ChatGPT's actual conversation scroll target.
       activity.shield = createAutoReadShield(cancel)
+      let preparedSurface: HTMLElement | undefined
       return await runHistoryAfterAutomaticPreparation(
         controller.signal,
-        () => prepareHistoryWithBrowserInput(controller.signal,phase=>{
-          activity.shield?.setStage(phase==='done'?'verify':phase)
-        }),
-        () => scanConversationHistory(document,observePageMessages),
+        async () => {
+          preparedSurface = await prepareHistoryWithBrowserInput(controller.signal, phase => {
+            activity.shield?.setStage(phase === 'done' ? 'verify' : phase)
+          })
+        },
+        () => scanConversationHistory(document, observePageMessages, {}, preparedSurface),
         () => activity.shield?.setStage('verify')
       )
     } catch(error) {
@@ -1230,8 +1263,15 @@ export async function startGuard(): Promise<void> {
       }
 
       if (!result.complete) {
+        const alignmentDiagnostic = [...result.diagnostics]
+          .reverse()
+          .find(item => item.alignmentFailure)
+        const surfaceDiagnostic = result.diagnostics.find(item => item.phase === 'start')?.surfaceHint
+        const diagnosticSuffix = alignmentDiagnostic
+          ? ` Diagnostic: ${alignmentDiagnostic.alignmentFailure}; overlap=${alignmentDiagnostic.overlapCount ?? 0}; incoming=${alignmentDiagnostic.incomingCount ?? 0}; existing=${alignmentDiagnostic.existingCount ?? 0}; duplicates=${alignmentDiagnostic.duplicateCount ?? 0}; stable_in=${alignmentDiagnostic.incomingStableCount ?? 0}; stable_old=${alignmentDiagnostic.existingStableCount ?? 0}; sweep_step=${alignmentDiagnostic.step ?? 'n/a'}; top=${Math.round(alignmentDiagnostic.scrollTop)}; logical_top=${Math.round(alignmentDiagnostic.logicalTop ?? 0)}; height=${Math.round(alignmentDiagnostic.scrollHeight)}; viewport=${Math.round(alignmentDiagnostic.clientHeight)}; surface=${surfaceDiagnostic ?? 'unknown'}.`
+          : ''
         ui.showScanNotice(
-          historyScanFailureMessage(result.reason),
+          `${historyScanFailureMessage(result.reason)}${diagnosticSuffix}`,
           'warning'
         )
         return

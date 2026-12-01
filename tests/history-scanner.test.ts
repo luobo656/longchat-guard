@@ -258,6 +258,69 @@ describe('history scanner', () => {
     expect(surface.scrollTop).toBe(0)
   })
 
+  it('aligns adjacent windows when ChatGPT regenerates DOM hints but message content is uniquely unchanged', async () => {
+    const surface = {
+      scrollTop: 500,
+      scrollHeight: 900,
+      clientHeight: 300
+    }
+    const all = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6']
+    const source = {
+      surface,
+      readWindow: () => {
+        const index = Math.min(3, Math.floor(surface.scrollTop / 150))
+        return all.slice(index, index + 3).map((text) => ({
+          ...message(text),
+          // Simulate renderer-generated IDs changing when the virtualized
+          // window is mounted at a different scroll position.
+          stableHint: `render-${surface.scrollTop}-${text}`
+        }))
+      }
+    }
+
+    const result = await scanHistorySource(source, observe, {
+      settle: async () => {},
+      requiredStableRounds: 1,
+      stepRatio: 0.5
+    })
+
+    expect(result.complete).toBe(true)
+    expect(result.messageCount).toBe(6)
+    expect(result.observedMessages.map((item) => item.contentFingerprint)).toEqual(all)
+  })
+
+  it('does not use ambiguous repeated content as a fallback identity', async () => {
+    const surface = {
+      scrollTop: 300,
+      scrollHeight: 900,
+      clientHeight: 300
+    }
+    const source = {
+      surface,
+      readWindow: () => {
+        if (surface.scrollTop >= 300) {
+          return ['same', 'same', 'tail'].map((text, index) => ({
+            ...message(text),
+            stableHint: `bottom-${index}`
+          }))
+        }
+        return ['older', 'same', 'same'].map((text, index) => ({
+          ...message(text),
+          stableHint: `upper-${index}`
+        }))
+      }
+    }
+
+    const result = await scanHistorySource(source, observe, {
+      settle: async () => {},
+      requiredStableRounds: 1,
+      stepRatio: 0.5
+    })
+
+    expect(result.complete).toBe(false)
+    expect(result.reason).toBe('window_alignment_failed')
+  })
+
   it('refuses to claim completeness when consecutive windows cannot align', async () => {
     const surface = {
       scrollTop: 0,
@@ -279,6 +342,11 @@ describe('history scanner', () => {
 
     expect(result.complete).toBe(false)
     expect(result.reason).toBe('window_alignment_failed')
+    const alignment = result.diagnostics.find(item => item.alignmentFailure)
+    expect(alignment?.alignmentFailure).toBe('no_overlap')
+    expect(alignment?.overlapCount).toBe(0)
+    expect(alignment?.incomingCount).toBeGreaterThan(0)
+    expect(alignment?.existingCount).toBeGreaterThan(0)
   })
 
   it('keeps probing the top and incorporates older messages that appear late', async () => {

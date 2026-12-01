@@ -139,6 +139,14 @@ chrome.runtime.onMessage.addListener(
       return true
     }
 
+    if (request.type === 'guard.updateManualCalibration') {
+      coordinator
+        .updateManualCalibration(request.settings)
+        .then((state) => sendResponse({ ok: true, state }))
+        .catch(fail)
+      return true
+    }
+
     if (request.type === 'guard.updatePrivacyConsent') {
       coordinator
         .updatePrivacyConsent(request.accepted, request.observedAt)

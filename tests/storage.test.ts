@@ -5,6 +5,8 @@ import {
 } from '../src/core/fingerprinter'
 import {
   CURRENT_SCHEMA_VERSION,
+  defaultManualCalibration,
+  normalizeManualCalibration,
   hasDismissedPrivacyConsent,
   hasRequiredPrivacyConsent,
   loadState,
@@ -559,4 +561,54 @@ describe('chrome local storage persistence model', () => {
     expect(hasDismissedPrivacyConsent(declined.settings)).toBe(true)
     expect(declined.settings.privacyConsentDismissedAt).toBe(456)
   })
+  it('migrates manual calibration settings with safe defaults and bounded values', async () => {
+    const storage = new MemoryStorage()
+    const state = await loadState(storage)
+    expect(state.settings.manualCalibration).toEqual(defaultManualCalibration())
+    expect(normalizeManualCalibration({
+      enabled: true,
+      baseLoad: 50_000,
+      multiplier: 9,
+      alertAtPercent: 12
+    })).toEqual({
+      enabled: true,
+      baseLoad: 50_000,
+      multiplier: 4,
+      alertAtPercent: 50
+    })
+  })
+
+  it('preserves schema-10 turn-growth evidence when migrating to schema 11', async () => {
+    const storage = new MemoryStorage()
+    storage.seed('conversationGuardState', {
+      schemaVersion: 10,
+      installSalt: 'schema-10-salt',
+      settings: { enabled: true, generationId: 'g10' },
+      generations: [{
+        id: 'g10',
+        createdAt: 1,
+        samples: [],
+        turnGrowthSamples: [{
+          conversationKey: 'chatgpt:sample',
+          generationId: 'g10',
+          beforeLoad: 1000,
+          afterLoad: 1800,
+          delta: 800,
+          uncertain: false,
+          uncertaintySources: [],
+          observedAt: 10
+        }],
+        environmentConflictKeys: [],
+        pendingFailureConfirmations: [],
+        changePointSuggested: false
+      }],
+      ledgers: {},
+      conversationControls: {}
+    })
+    const state = await loadState(storage)
+    expect(state.schemaVersion).toBe(11)
+    expect(state.settings.manualCalibration).toEqual(defaultManualCalibration())
+    expect(state.generations[0]?.turnGrowthSamples).toHaveLength(1)
+  })
+
 })
