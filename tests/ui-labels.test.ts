@@ -174,4 +174,24 @@ describe('guard UI product contract', () => {
     expect(activeRiskSegmentCount(87.5)).toBe(14)
     expect(activeRiskSegmentCount(100)).toBe(16)
   })
+  it('renders the risk track for an explicitly enabled manual estimate on a partial chat', () => {
+    expect(
+      shouldRenderRiskTrack(
+        model({
+          measurementState: 'partial',
+          calibrationState: 'uncalibrated',
+          riskState: 'long',
+          currentEstimatedLoad: 18_000,
+          manualCalibration: {
+            enabled: true,
+            baseLoad: 20_000,
+            multiplier: 2,
+            alertAtPercent: 80
+          },
+          trackAvailable: true
+        })
+      )
+    ).toBe(true)
+  })
+
 })

@@ -3,12 +3,17 @@ import type {
   EnvironmentConfidence,
   MeasurementState,
   RiskState,
-  UncertaintySource
+  UncertaintySource,
+  ManualCalibrationSettings
 } from '../core/types'
 import { t } from './i18n'
 
+declare const __EXTENSION_VERSION__: string
+
 export interface GuardUiModel {
   conversationKey?: string
+  currentEstimatedLoad?: number
+  manualCalibration?: ManualCalibrationSettings
   measurementState: MeasurementState
   calibrationState: CalibrationState
   environmentConfidence: EnvironmentConfidence
@@ -30,6 +35,7 @@ export interface GuardUiCallbacks {
   onConfirmFailure(accepted: boolean): void
   onAcceptPrivacyConsent(): void
   onDeclinePrivacyConsent(): void
+  onSaveManualCalibration(settings: ManualCalibrationSettings): void
 }
 
 const ROOT_ID = 'conversation-guard-root'
@@ -51,6 +57,7 @@ export class GuardUi {
   private readonly panel: HTMLDivElement
   private readonly monitorPanel: HTMLDivElement
   private readonly consentPanel: HTMLDivElement
+  private readonly manualPanel: HTMLDivElement
   private readonly statusDot: HTMLSpanElement
   private readonly statusText: HTMLSpanElement
   private readonly toast: HTMLDivElement
@@ -61,6 +68,7 @@ export class GuardUi {
   private mode: 'monitoring' | 'consent' | 'disabled' = 'monitoring'
   private open = false
   private menuOpen = false
+  private manualPanelOpen = false
   private calibrationBusy = false
   private measurementBusy = false
   private preBusyCalibrationState: CalibrationState | undefined
@@ -121,6 +129,10 @@ export class GuardUi {
       this.shadow,
       '[data-role="consent-panel"]'
     )
+    this.manualPanel = requireElement<HTMLDivElement>(
+      this.shadow,
+      '[data-role="manual-panel"]'
+    )
     this.statusDot = requireElement<HTMLSpanElement>(
       this.shadow,
       '[data-role="status-dot"]'
@@ -160,6 +172,14 @@ export class GuardUi {
     this.bindMenuAction('measure-current', callbacks.onMeasureCurrentChat)
     this.bindMenuAction('relearn', callbacks.onRecalibrate)
     this.bindMenuAction('mute', callbacks.onToggleMute)
+    this.bindMenuAction('manual-settings', () => this.openManualSettings())
+    this.bindButton('manual-back', () => this.closeManualSettings())
+    this.bindButton('manual-use-current', () => this.useCurrentAsManualBaseline())
+    this.bindButton('manual-save', () => this.saveManualSettings())
+    for (const selector of ['[data-role="manual-base-load"]', '[data-role="manual-multiplier"]', '[data-role="manual-threshold"]']) {
+      requireElement<HTMLElement>(this.shadow, selector).addEventListener('input', () => this.updateManualPreview())
+      requireElement<HTMLElement>(this.shadow, selector).addEventListener('change', () => this.updateManualPreview())
+    }
     this.bindButton('confirm-yes', () => callbacks.onConfirmFailure(true))
     this.bindButton('confirm-no', () => callbacks.onConfirmFailure(false))
     this.bindButton('consent-accept', callbacks.onAcceptPrivacyConsent)
@@ -194,8 +214,10 @@ export class GuardUi {
     }
     this.lastRenderSignature = renderSignature
     this.mode = 'monitoring'
-    this.monitorPanel.hidden = false
+    this.monitorPanel.hidden = this.manualPanelOpen
     this.consentPanel.hidden = true
+    this.manualPanel.hidden = !this.manualPanelOpen
+    if (!this.manualPanelOpen) this.syncManualInputs(model.manualCalibration)
 
     const visibleState = visibleStatus(model)
     this.root.dataset.risk = model.riskState
@@ -355,10 +377,15 @@ export class GuardUi {
     this.scanNoticeText.textContent = ''
   }
 
-  showUnavailable(calibrationState: CalibrationState = 'uncalibrated'): void {
+  showUnavailable(
+    calibrationState: CalibrationState = 'uncalibrated',
+    manualCalibration?: ManualCalibrationSettings
+  ): void {
     this.update({
       measurementState: 'unavailable',
       calibrationState,
+      currentEstimatedLoad: 0,
+      ...(manualCalibration ? { manualCalibration } : {}),
       environmentConfidence: 'unverified',
       riskState: 'unknown',
       referencePositionScore: 0,
@@ -367,6 +394,77 @@ export class GuardUi {
       muted: false,
       pendingFailureConfirmation: false,
       uncertaintySources: []
+    })
+  }
+
+  closeManualSettings(): void {
+    this.manualPanelOpen = false
+    this.manualPanel.hidden = true
+    this.monitorPanel.hidden = false
+    this.setOpen(true)
+  }
+
+  private openManualSettings(): void {
+    this.manualPanelOpen = true
+    this.monitorPanel.hidden = true
+    this.consentPanel.hidden = true
+    this.manualPanel.hidden = false
+    this.syncManualInputs(this.latestModel?.manualCalibration)
+    this.setOpen(true)
+  }
+
+  private syncManualInputs(settings?: ManualCalibrationSettings): void {
+    const value = settings ?? { enabled: false, baseLoad: 0, multiplier: 2, alertAtPercent: 80 }
+    requireElement<HTMLInputElement>(this.shadow, '[data-role="manual-enabled"]').checked = value.enabled
+    requireElement<HTMLInputElement>(this.shadow, '[data-role="manual-base-load"]').value = value.baseLoad > 0 ? String(Math.round(value.baseLoad)) : ''
+    requireElement<HTMLSelectElement>(this.shadow, '[data-role="manual-multiplier"]').value = String(value.multiplier)
+    requireElement<HTMLSelectElement>(this.shadow, '[data-role="manual-threshold"]').value = String(value.alertAtPercent)
+    this.updateManualPreview()
+  }
+
+  private updateManualPreview(): void {
+    const base = Number(requireElement<HTMLInputElement>(this.shadow, '[data-role="manual-base-load"]').value)
+    const multiplier = Number(requireElement<HTMLSelectElement>(this.shadow, '[data-role="manual-multiplier"]').value)
+    const threshold = Number(requireElement<HTMLSelectElement>(this.shadow, '[data-role="manual-threshold"]').value)
+    const output = requireElement<HTMLElement>(this.shadow, '[data-role="manual-preview"]')
+    const estimatedLimit = base > 0 && Number.isFinite(base * multiplier) ? Math.round(base * multiplier) : 0
+    const alertLoad = estimatedLimit > 0 ? Math.round(estimatedLimit * threshold / 100) : 0
+    output.textContent = alertLoad > 0
+      ? `Estimated limit: ${estimatedLimit.toLocaleString()} · Alert at: ${alertLoad.toLocaleString()}`
+      : 'Enter a reference value to preview the alert threshold.'
+  }
+
+  private useCurrentAsManualBaseline(): void {
+    const currentLoad = Math.round(this.latestModel?.currentEstimatedLoad ?? 0)
+    if (this.latestModel?.measurementState !== 'complete') {
+      this.showToast('Use a chat that has been read completely as the reference, or enter a reference value manually.')
+      return
+    }
+    if (currentLoad <= 0) {
+      this.showToast('No current chat estimate is available yet. Wait for LongChat Guard to observe this chat.')
+      return
+    }
+    requireElement<HTMLInputElement>(this.shadow, '[data-role="manual-base-load"]').value = String(currentLoad)
+    // Programmatic .value assignment does not emit input/change events.
+    // Refresh the preview immediately so it reflects the copied reference.
+    this.updateManualPreview()
+    this.showToast('Current chat estimate copied as the manual reference. Review it before saving.')
+  }
+
+  private saveManualSettings(): void {
+    const enabled = requireElement<HTMLInputElement>(this.shadow, '[data-role="manual-enabled"]').checked
+    const baseLoad = Number(requireElement<HTMLInputElement>(this.shadow, '[data-role="manual-base-load"]').value)
+    const multiplier = Number(requireElement<HTMLSelectElement>(this.shadow, '[data-role="manual-multiplier"]').value)
+    const alertAtPercent = Number(requireElement<HTMLSelectElement>(this.shadow, '[data-role="manual-threshold"]').value)
+    if (enabled && (!Number.isFinite(baseLoad) || baseLoad <= 0)) {
+      this.showToast('Enter a reference value greater than zero, or copy the current chat estimate.')
+      return
+    }
+    this.callbacks.onSaveManualCalibration({
+      enabled,
+      baseLoad: Math.max(0, Math.min(2_000_000, Math.round(baseLoad || 0))),
+      multiplier: Math.max(1, Math.min(4, multiplier)),
+      alertAtPercent: Math.max(50, Math.min(100, alertAtPercent))
     })
   }
 
@@ -502,23 +600,24 @@ export class GuardUi {
 }
 
 function visibleStatus(model: GuardUiModel): { label: string } {
+  const manualActive = model.manualCalibration?.enabled === true && (model.manualCalibration.baseLoad ?? 0) > 0
   if (model.calibrationState === 'calibrating') {
     return { label: t('statusCalibrating', 'Calibrating') }
   }
-  if (model.measurementState === 'uncertain' ||
-      model.measurementState === 'unavailable') {
+  if (model.measurementState === 'unavailable' ||
+      (!manualActive && model.measurementState === 'uncertain')) {
     return { label: t('statusUnknown', 'Unable to assess') }
   }
-  if (model.calibrationState === 'environment_unknown') {
+  if (!manualActive && model.calibrationState === 'environment_unknown') {
     return { label: t('statusEnvironmentUnknown', 'Unable to assess') }
   }
-  if (model.calibrationState === 'stale') {
+  if (!manualActive && model.calibrationState === 'stale') {
     return { label: t('statusStale', 'Recalibration needed') }
   }
-  if (model.calibrationState === 'uncalibrated') {
+  if (!manualActive && model.calibrationState === 'uncalibrated') {
     return { label: t('statusUncalibrated', 'Not calibrated') }
   }
-  if (model.measurementState === 'partial') {
+  if (!manualActive && model.measurementState === 'partial') {
     return { label: t('statusUnknown', 'Unable to assess') }
   }
   if (model.riskState === 'normal') return { label: t('riskNormal', 'Lower risk') }
@@ -531,11 +630,20 @@ function visibleStatus(model: GuardUiModel): { label: string } {
 }
 
 function statusDescription(model: GuardUiModel): string {
+  const manualActive = model.manualCalibration?.enabled === true && (model.manualCalibration.baseLoad ?? 0) > 0
   if (model.calibrationState === 'calibrating') {
     return t(
       'statusCalibratingHelp',
       'Reading the full chat. Keep this page open.'
     )
+  }
+  if (model.manualCalibration?.enabled && model.manualCalibration.baseLoad > 0) {
+    if (model.measurementState === 'unavailable') {
+      return 'Manual estimate is enabled, but no current chat load is available yet.'
+    }
+    return model.measurementState === 'complete'
+      ? 'Manual estimate active. The alert limit is an adjustable estimate, not a verified model context limit.'
+      : 'Manual estimate active with partial chat data. Older messages may be missing, so the displayed risk can be lower than the real context usage.'
   }
   if (model.measurementState !== 'complete') {
     return t(
@@ -543,19 +651,19 @@ function statusDescription(model: GuardUiModel): string {
       'This chat has not been read reliably yet. Use More to run a full read.'
     )
   }
-  if (model.calibrationState === 'environment_unknown') {
+  if (!manualActive && model.calibrationState === 'environment_unknown') {
     return t(
       'statusEnvironmentUnknownHelp',
       'Measurement is temporarily unavailable. Risk assessment will resume automatically.'
     )
   }
-  if (model.calibrationState === 'stale') {
+  if (!manualActive && model.calibrationState === 'stale') {
     return t(
       'statusStaleHelp',
       'The measurement method has changed. Recalibrate to resume risk alerts.'
     )
   }
-  if (model.calibrationState === 'uncalibrated') {
+  if (!manualActive && model.calibrationState === 'uncalibrated') {
     return t(
       'statusUncalibratedHelp',
       'To enable risk alerts, calibrate with a historical chat that reached the conversation-length limit.'
@@ -623,6 +731,15 @@ function template(): string {
       .dot[data-risk="high"] { background:#d14343; box-shadow:0 0 0 3px rgba(209,67,67,.14); }
       .panel { width:308px; max-width:calc(100vw - 24px); max-height:min(520px,calc(100vh - 96px)); overflow:visible; border:1px solid rgba(0,0,0,.09); border-radius:12px; background:rgba(255,255,255,.985); backdrop-filter:blur(20px); box-shadow:0 16px 48px rgba(0,0,0,.14); padding:12px; font-size:12px; line-height:1.45; }
       .panel[hidden],.section[hidden],[hidden] { display:none !important; }
+      .manual-panel { display:flex; flex-direction:column; gap:9px; }
+      .manual-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:700; font-size:13px; }
+      .manual-note { color:#777; font-size:11px; line-height:1.4; }
+      .manual-field { display:flex; flex-direction:column; gap:4px; font-size:11px; font-weight:600; }
+      .manual-field input,.manual-field select { width:100%; min-height:32px; border:1px solid #ddd; border-radius:7px; padding:5px 8px; background:#fff; color:#222; font:inherit; }
+      .manual-check { display:flex; align-items:center; gap:7px; font-weight:600; }
+      .manual-actions { display:flex; gap:7px; }
+      .manual-actions button { flex:1; }
+      .manual-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
       .header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 2px 6px; }
       .title { font-size:14px; font-weight:700; }
       .menu { position:relative; flex:0 0 auto; }
@@ -681,6 +798,8 @@ function template(): string {
         .scan-notice { background:#332f25; border-color:#5a5036; color:#eadfbf; }
         .scan-notice[data-tone="error"] { background:#382828; border-color:#684242; color:#f0caca; }
         button.action { background:#2b2b2b; color:#f3f3f3; border-color:#444; }
+        .manual-note { color:#aaa; }
+        .manual-field input,.manual-field select { background:#292929; color:#f3f3f3; border-color:#555; }
         button.primary { background:#f1f1f1; color:#171717; border-color:#f1f1f1; }
       }
     </style>
@@ -718,6 +837,29 @@ function template(): string {
           </div>
           <button class="action primary cta" data-action="copy" hidden>${t('actionCopyContinuation', 'Copy continuation prompt')}</button>
         </div>
+        <div class="section manual-panel" data-role="manual-panel" hidden>
+          <div class="manual-heading"><span>Manual estimate</span><span>${__EXTENSION_VERSION__}</span></div>
+          <div class="manual-note">Open a chat that was read completely, use its estimate as the reference, then apply this setting to other chats. This is a heuristic, not a verified context-window limit.</div>
+          <label class="manual-check"><input type="checkbox" data-role="manual-enabled"> Enable manual estimate</label>
+          <label class="manual-field">Reference load (estimated tokens)
+            <input type="number" min="1" max="2000000" step="100" inputmode="numeric" data-role="manual-base-load" placeholder="Use a measured chat or enter a value">
+          </label>
+          <button class="action" type="button" data-action="manual-use-current">Use current chat estimate as reference</button>
+          <div class="manual-row">
+            <label class="manual-field">Multiplier
+              <select data-role="manual-multiplier"><option value="1">1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2" selected>2.0×</option><option value="2.5">2.5×</option><option value="3">3.0×</option><option value="4">4.0×</option></select>
+            </label>
+            <label class="manual-field">Alert threshold
+              <select data-role="manual-threshold"><option value="50">50%</option><option value="60">60%</option><option value="70">70%</option><option value="75">75%</option><option value="80" selected>80%</option><option value="85">85%</option><option value="90">90%</option><option value="95">95%</option><option value="100">100%</option></select>
+            </label>
+          </div>
+          <div class="manual-note" data-role="manual-preview">Enter a reference value to preview the alert threshold.</div>
+          <div class="manual-note">Partial history can still undercount usage. Use a fully measured chat as the reference.</div>
+          <div class="manual-actions">
+            <button class="action" type="button" data-action="manual-back">Back</button>
+            <button class="action primary" type="button" data-action="manual-save">Save settings</button>
+          </div>
+        </div>
         <div class="section" data-role="consent-panel" hidden>
           <div class="title">${t('consentTitle', 'Enable local long-chat alerts')}</div>
           <ul class="consent-copy">
@@ -734,6 +876,7 @@ function template(): string {
         </div>
       </div>
       <div class="menu-popover" data-role="menu-popover" role="menu" aria-label="${t('menuMore', 'More')}" hidden>
+        <button class="menu-action" type="button" role="menuitem" tabindex="-1" data-action="manual-settings">Manual estimate settings</button>
         <button class="menu-action" type="button" role="menuitem" tabindex="-1" data-action="measure-current"><span data-value="measure-current-label">${t('actionMeasureCurrentChat', 'Read full current chat')}</span></button>
         <button class="menu-action" type="button" role="menuitem" tabindex="-1" data-action="relearn">${t('actionRecalibrate', 'Recalibrate alert reference')}</button>
         <button class="menu-action" type="button" role="menuitem" tabindex="-1" data-action="mute"><span data-value="mute-label">${t('actionMute', 'Mute this chat')}</span></button>
@@ -766,6 +909,8 @@ export function activeRiskSegmentCount(score: number): number {
 }
 
 export function shouldRenderRiskTrack(model: GuardUiModel): boolean {
+  const manualActive = model.manualCalibration?.enabled === true && (model.manualCalibration.baseLoad ?? 0) > 0
+  if (manualActive) return model.trackAvailable && model.currentEstimatedLoad !== undefined && model.currentEstimatedLoad > 0 && model.riskState !== 'unknown'
   const calibrated =
     model.calibrationState === 'calibrated' ||
     model.calibrationState === 'calibrated_conservative'

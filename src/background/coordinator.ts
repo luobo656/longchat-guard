@@ -2,6 +2,7 @@ import {
   loadState,
   readState,
   saveState,
+  normalizeManualCalibration,
   mergeLedgerSnapshots,
   withPrivacyConsent,
   type LocalStorageArea,
@@ -27,6 +28,7 @@ import { passiveObservationDisposition } from '../core/measurement-authority'
 import type {
   CalibrationGeneration,
   ConversationControl,
+  ManualCalibrationSettings,
   CoverageState,
   EnvironmentSignature,
   ErrorKind,
@@ -105,6 +107,7 @@ export type BackgroundRequest =
   | { type: 'guard.clearLearning'; observedAt: number }
   | { type: 'guard.confirmPendingFailure'; conversationKey: string; accepted: boolean; observedAt: number }
   | { type: 'guard.updateControl'; conversationKey: string; patch: Partial<ConversationControl> }
+  | { type: 'guard.updateManualCalibration'; settings: ManualCalibrationSettings }
   | { type: 'guard.updatePrivacyConsent'; accepted: boolean; observedAt: number }
 
 export type ObservationDisposition =
@@ -164,8 +167,8 @@ export class StorageMutationCoordinator {
                 risk: riskFor(
                   existing,
                   generation,
-                  window.composerTokenEstimate
-                )
+                  window.composerTokenEstimate,
+                state.settings.manualCalibration)
               }
             : {}),
           staleObservation: true,
@@ -183,8 +186,8 @@ export class StorageMutationCoordinator {
           risk: riskFor(
             existing,
             generation,
-            window.composerTokenEstimate
-          ),
+            window.composerTokenEstimate,
+          state.settings.manualCalibration),
           staleObservation: true,
           observationDisposition: 'stale'
         }
@@ -218,8 +221,8 @@ export class StorageMutationCoordinator {
           risk: riskFor(
             existing,
             generation,
-            window.composerTokenEstimate
-          ),
+            window.composerTokenEstimate,
+          state.settings.manualCalibration),
           staleObservation: false,
           observationDisposition: 'retained_authoritative'
         }
@@ -289,8 +292,8 @@ export class StorageMutationCoordinator {
           risk: riskFor(
             existing,
             generation,
-            window.composerTokenEstimate
-          ),
+            window.composerTokenEstimate,
+          state.settings.manualCalibration),
           staleObservation: false,
           observationDisposition: 'equivalent'
         }
@@ -301,8 +304,8 @@ export class StorageMutationCoordinator {
       const risk = riskFor(
         merged,
         generation,
-        window.composerTokenEstimate
-      )
+        window.composerTokenEstimate,
+      state.settings.manualCalibration)
       await saveState(this.storage, state)
       return {
         state,
@@ -327,10 +330,10 @@ export class StorageMutationCoordinator {
       const generation = currentGeneration(state)
       if (!ledger || !generation) return { state }
       if (event.expectedGenerationId !== state.settings.generationId) {
-        return { state, risk: riskFor(ledger, generation, 0) }
+        return { state, risk: riskFor(ledger, generation, 0, state.settings.manualCalibration) }
       }
       if (ledger.ledgerRevision !== event.expectedLedgerRevision) {
-        return { state, risk: riskFor(ledger, generation, 0) }
+        return { state, risk: riskFor(ledger, generation, 0, state.settings.manualCalibration) }
       }
 
       if (
@@ -338,7 +341,7 @@ export class StorageMutationCoordinator {
           event.assistantFingerprint
         )
       ) {
-        return { state, risk: riskFor(ledger, generation, 0) }
+        return { state, risk: riskFor(ledger, generation, 0, state.settings.manualCalibration) }
       }
 
       ledger.completedAssistantFingerprints = unique([
@@ -394,7 +397,7 @@ export class StorageMutationCoordinator {
       await saveState(this.storage, state)
       return {
         state,
-        risk: riskFor(ledger, updatedGeneration, 0)
+        risk: riskFor(ledger, updatedGeneration, 0, state.settings.manualCalibration)
       }
     })
   }
@@ -417,8 +420,8 @@ export class StorageMutationCoordinator {
           risk: riskFor(
             ledger,
             generation,
-            event.composerTokenEstimate
-          )
+            event.composerTokenEstimate,
+          state.settings.manualCalibration)
         }
       }
       if (ledger.ledgerRevision !== event.expectedLedgerRevision) {
@@ -427,8 +430,8 @@ export class StorageMutationCoordinator {
           risk: riskFor(
             ledger,
             generation,
-            event.composerTokenEstimate
-          )
+            event.composerTokenEstimate,
+          state.settings.manualCalibration)
         }
       }
 
@@ -438,8 +441,8 @@ export class StorageMutationCoordinator {
           risk: riskFor(
             ledger,
             generation,
-            event.composerTokenEstimate
-          )
+            event.composerTokenEstimate,
+          state.settings.manualCalibration)
         }
       }
 
@@ -463,8 +466,8 @@ export class StorageMutationCoordinator {
           risk: riskFor(
             ledger,
             generation,
-            event.composerTokenEstimate
-          )
+            event.composerTokenEstimate,
+          state.settings.manualCalibration)
         }
       }
 
@@ -494,8 +497,8 @@ export class StorageMutationCoordinator {
         risk: riskFor(
           ledger,
           updatedGeneration,
-          event.composerTokenEstimate
-        )
+          event.composerTokenEstimate,
+        state.settings.manualCalibration)
       }
     })
   }
@@ -543,7 +546,7 @@ export class StorageMutationCoordinator {
       return {
         state,
         snapshot: merged,
-        risk: riskFor(merged, generation, 0)
+        risk: riskFor(merged, generation, 0, state.settings.manualCalibration)
       }
     })
   }
@@ -613,7 +616,7 @@ export class StorageMutationCoordinator {
       return {
         state,
         snapshot: merged,
-        risk: riskFor(merged, updatedGeneration, 0)
+        risk: riskFor(merged, updatedGeneration, 0, state.settings.manualCalibration)
       }
     })
   }
@@ -658,7 +661,7 @@ export class StorageMutationCoordinator {
         (item) => item.conversationKey === conversationKey
       )
       if (!pending) {
-        return { state, risk: riskFor(ledger, generation, 0) }
+        return { state, risk: riskFor(ledger, generation, 0, state.settings.manualCalibration) }
       }
 
       if (!accepted) {
@@ -683,7 +686,7 @@ export class StorageMutationCoordinator {
         await saveState(this.storage, state)
         return {
           state,
-          risk: riskFor(ledger, updatedGeneration, 0)
+          risk: riskFor(ledger, updatedGeneration, 0, state.settings.manualCalibration)
         }
       }
 
@@ -730,7 +733,7 @@ export class StorageMutationCoordinator {
       await saveState(this.storage, state)
       return {
         state,
-        risk: riskFor(ledger, updatedGeneration, 0)
+        risk: riskFor(ledger, updatedGeneration, 0, state.settings.manualCalibration)
       }
     })
   }
@@ -750,6 +753,17 @@ export class StorageMutationCoordinator {
         ...patch,
         updatedAt: Date.now()
       }
+      await saveState(this.storage, state)
+      return state
+    })
+  }
+
+  updateManualCalibration(
+    settings: ManualCalibrationSettings
+  ): Promise<PersistedState> {
+    return this.enqueue(async () => {
+      const state = await loadState(this.storage)
+      state.settings.manualCalibration = normalizeManualCalibration(settings)
       await saveState(this.storage, state)
       return state
     })
@@ -889,7 +903,8 @@ function fullHistorySnapshot(input: {
 function riskFor(
   ledger: PersistedConversationLedger,
   generation: CalibrationGeneration,
-  composerTokenEstimate: number
+  composerTokenEstimate: number,
+  manualCalibration?: ManualCalibrationSettings
 ): RiskAssessment {
   const measurementState = deriveMeasurementState({
     supported: ledger.generationId === generation.id,
@@ -916,7 +931,8 @@ function riskFor(
       : {}),
     ...(summary.growthReserveReady
       ? { growthReserve: summary.growthReserve }
-      : {})
+      : {}),
+    ...(manualCalibration ? { manualCalibration } : {})
   })
 }
 

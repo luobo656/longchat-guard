@@ -15,6 +15,14 @@ export type EnvironmentConfidence = 'verified' | 'unverified' | 'mismatch'
 export type FailureReferenceQuality = 'strong' | 'conservative' | 'provisional'
 export type EvidenceConfidence = 'high' | 'medium' | 'low'
 
+/** User-controlled fallback estimate. This is heuristic, not an empirical model limit. */
+export interface ManualCalibrationSettings {
+  enabled: boolean
+  baseLoad: number
+  multiplier: number
+  alertAtPercent: number
+}
+
 export type ErrorKind =
   | 'conversation_length_limit'
   | 'model_usage_limit'
@@ -175,6 +183,7 @@ export interface RiskInput {
   environmentConfidence: EnvironmentConfidence
   failureReference?: EmpiricalFailureReference
   growthReserve?: number
+  manualCalibration?: ManualCalibrationSettings
 }
 
 export interface RiskAssessment {

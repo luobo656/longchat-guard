@@ -39,6 +39,13 @@ export interface HistoryScanDiagnostic {
   totalMessageCount?: number
   reason?: HistoryScanFailureReason
   surfaceHint?: string
+  alignmentFailure?: 'duplicate_identity' | 'no_overlap' | 'prefix_conflict'
+  overlapCount?: number
+  incomingCount?: number
+  existingCount?: number
+  duplicateCount?: number
+  incomingStableCount?: number
+  existingStableCount?: number
 }
 
 export interface HistoryScanResult {
@@ -89,9 +96,10 @@ const MAX_HEIGHT_SETTLE_CHECKS = 12
 export async function scanConversationHistory(
   doc: Document,
   observeWindow: ObserveWindow,
-  options: HistoryScanOptions = {}
+  options: HistoryScanOptions = {},
+  preparedSurface?: HTMLElement
 ): Promise<HistoryScanResult> {
-  const surface = findConversationScrollContainer(doc)
+  const surface = preparedSurface?.isConnected ? preparedSurface : findConversationScrollContainer(doc)
   if (!surface) return emptyFailure('no_scroll_container')
   return scanHistorySource(
     {
@@ -250,18 +258,57 @@ export async function scanHistorySource(
     observed: ObservedMessageRecord[]
   ):
     | { ok: true; addedCount: number; firstVisible: string; lastVisible: string }
-    | { ok: false; reason: 'window_alignment_failed' } => {
+    | { ok: false; reason: 'window_alignment_failed'; alignmentFailure: 'duplicate_identity' | 'no_overlap' | 'prefix_conflict'; overlapCount: number; incomingCount: number; existingCount: number; duplicateCount: number; incomingStableCount: number; existingStableCount: number } => {
     const identities = observed.map(observedIdentity)
-    if (new Set(identities).size !== identities.length) {
-      return { ok: false, reason: 'window_alignment_failed' }
+    const duplicateCount = identities.length - new Set(identities).size
+    const incomingStableCount = observed.filter((message) => Boolean(message.stableHintHash)).length
+    const existingStableCount = activeIdentities.filter((identity) =>
+      Boolean(recordsByIdentity.get(identity)?.stableHintHash)
+    ).length
+    if (duplicateCount > 0) {
+      return { ok: false, reason: 'window_alignment_failed', alignmentFailure: 'duplicate_identity', overlapCount: 0, incomingCount: identities.length, existingCount: activeIdentities.length, duplicateCount, incomingStableCount, existingStableCount }
     }
 
+    const incomingRecords = new Map<string, ObservedMessageRecord>()
     observed.forEach((message, index) => {
       const identity = identities[index]
-      if (identity) recordsByIdentity.set(identity, message)
+      if (identity) incomingRecords.set(identity, message)
     })
 
+    // A DOM-provided stable hint is preferred, but ChatGPT may regenerate
+    // renderer IDs while virtualized history is mounted again. In that case,
+    // allow a content-fingerprint fallback only when the role+fingerprint is
+    // unique in BOTH adjacent windows. This avoids ambiguous repeated-text
+    // matches while preserving the fail-closed continuity requirement.
+    const contentKey = (message: ObservedMessageRecord): string =>
+      `${message.role}\\u001f${message.contentFingerprint}`
+    const activeContentCounts = new Map<string, number>()
+    for (const identity of activeIdentities) {
+      const message = recordsByIdentity.get(identity)
+      if (!message) continue
+      const key = contentKey(message)
+      activeContentCounts.set(key, (activeContentCounts.get(key) ?? 0) + 1)
+    }
+    const incomingContentCounts = new Map<string, number>()
+    for (const message of observed) {
+      const key = contentKey(message)
+      incomingContentCounts.set(key, (incomingContentCounts.get(key) ?? 0) + 1)
+    }
+    const identitiesMatch = (left: string, right: string): boolean => {
+      if (left === right) return true
+      const leftMessage = incomingRecords.get(left) ?? recordsByIdentity.get(left)
+      const rightMessage = incomingRecords.get(right) ?? recordsByIdentity.get(right)
+      if (!leftMessage || !rightMessage || leftMessage.role !== rightMessage.role) return false
+      const key = contentKey(leftMessage)
+      if (key !== contentKey(rightMessage)) return false
+      return activeContentCounts.get(key) === 1 && incomingContentCounts.get(key) === 1
+    }
+
     if (activeIdentities.length === 0) {
+      observed.forEach((message, index) => {
+        const identity = identities[index]
+        if (identity) recordsByIdentity.set(identity, message)
+      })
       activeIdentities = [...identities]
       return {
         ok: true,
@@ -271,7 +318,11 @@ export async function scanHistorySource(
       }
     }
 
-    if (findContiguousSubsequence(activeIdentities, identities) >= 0) {
+    if (findContiguousSubsequence(activeIdentities, identities, identitiesMatch) >= 0) {
+      observed.forEach((message, index) => {
+        const identity = identities[index]
+        if (identity) recordsByIdentity.set(identity, message)
+      })
       return {
         ok: true,
         addedCount: 0,
@@ -280,13 +331,18 @@ export async function scanHistorySource(
       }
     }
 
-    const overlap = longestSuffixPrefixOverlap(identities, activeIdentities)
-    if (overlap <= 0) return { ok: false, reason: 'window_alignment_failed' }
+    const overlap = longestSuffixPrefixOverlap(identities, activeIdentities, identitiesMatch)
+    if (overlap <= 0) return { ok: false, reason: 'window_alignment_failed', alignmentFailure: 'no_overlap', overlapCount: 0, incomingCount: identities.length, existingCount: activeIdentities.length, duplicateCount: 0, incomingStableCount, existingStableCount }
 
     const prefix = identities.slice(0, identities.length - overlap)
-    if (prefix.some((identity) => activeIdentities.includes(identity))) {
-      return { ok: false, reason: 'window_alignment_failed' }
+    if (prefix.some((identity) => activeIdentities.some((existing) => identitiesMatch(identity, existing)))) {
+      return { ok: false, reason: 'window_alignment_failed', alignmentFailure: 'prefix_conflict', overlapCount: overlap, incomingCount: identities.length, existingCount: activeIdentities.length, duplicateCount: 0, incomingStableCount, existingStableCount }
     }
+
+    observed.forEach((message, index) => {
+      const identity = identities[index]
+      if (identity) recordsByIdentity.set(identity, message)
+    })
 
     activeIdentities = [...prefix, ...activeIdentities]
     return {
@@ -313,7 +369,23 @@ export async function scanHistorySource(
     const read = await readObservedWindow(phase, step, waitForEmpty)
     if (!read.ok) return read
     const merged = mergeBackwardWindow(read.observed)
-    if (!merged.ok) return merged
+    if (!merged.ok) {
+      record(phase, {
+        ...(step !== undefined ? { step } : {}),
+        reason: merged.reason,
+        alignmentFailure: merged.alignmentFailure,
+        overlapCount: merged.overlapCount,
+        incomingCount: merged.incomingCount,
+        existingCount: merged.existingCount,
+        duplicateCount: merged.duplicateCount,
+        incomingStableCount: merged.incomingStableCount,
+        existingStableCount: merged.existingStableCount,
+        pageMessageCount: read.pageMessageCount,
+        observedCount: read.observed.length,
+        totalMessageCount: activeIdentities.length
+      })
+      return merged
+    }
     record('capture', {
       ...(step !== undefined ? { step } : {}),
       pageMessageCount: read.pageMessageCount,
@@ -554,18 +626,26 @@ function observedIdentity(message: ObservedMessageRecord): string {
     : `${message.role}:${message.contentFingerprint}`
 }
 
-function findContiguousSubsequence(haystack: string[], needle: string[]): number {
+function findContiguousSubsequence(
+  haystack: string[],
+  needle: string[],
+  matches: (left: string, right: string) => boolean = (left, right) => left === right
+): number {
   if (needle.length === 0) return -1
   for (let start = 0; start <= haystack.length - needle.length; start += 1) {
-    if (needle.every((value, offset) => haystack[start + offset] === value)) return start
+    if (needle.every((value, offset) => haystack[start + offset] !== undefined && matches(haystack[start + offset]!, value))) return start
   }
   return -1
 }
 
-function longestSuffixPrefixOverlap(left: string[], right: string[]): number {
+function longestSuffixPrefixOverlap(
+  left: string[],
+  right: string[],
+  matches: (left: string, right: string) => boolean = (a, b) => a === b
+): number {
   const max = Math.min(left.length, right.length)
   for (let size = max; size > 0; size -= 1) {
-    if (left.slice(left.length - size).every((value, index) => value === right[index])) {
+    if (left.slice(left.length - size).every((value, index) => right[index] !== undefined && matches(value, right[index]!))) {
       return size
     }
   }

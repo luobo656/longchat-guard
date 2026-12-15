@@ -249,4 +249,92 @@ describe('risk engine product invariants', () => {
     )
     expect(unknown.referencePositionScore).toBe(0)
   })
+  it('allows manual estimates on partial chats without claiming an empirical calibration', () => {
+    const result = assessRisk(
+      calibrated({
+        currentLoad: 30_000,
+        measurementState: 'partial',
+        calibrationState: 'uncalibrated',
+        environmentConfidence: 'unverified',
+        failureReference: undefined,
+        growthReserve: undefined,
+        manualCalibration: {
+          enabled: true,
+          baseLoad: 20_000,
+          multiplier: 2,
+          alertAtPercent: 80
+        }
+      })
+    )
+    expect(result.state).toBe('organize')
+    expect(result.referencePositionScore).toBeCloseTo(93.75)
+    expect(result.reasons).toContain('manual_estimate_active')
+    expect(result.reasons).toContain('manual_partial_measurement_partial')
+  })
+
+  it('uses multiplier and alert percentage to calculate the manual warning threshold', () => {
+    const result = assessRisk(
+      calibrated({
+        currentLoad: 32_500,
+        measurementState: 'partial',
+        calibrationState: 'uncalibrated',
+        failureReference: undefined,
+        growthReserve: undefined,
+        manualCalibration: {
+          enabled: true,
+          baseLoad: 20_000,
+          multiplier: 2,
+          alertAtPercent: 80
+        }
+      })
+    )
+    expect(result.state).toBe('high')
+    expect(result.referencePositionScore).toBe(100)
+    expect(result.reasons).toContain('manual_alert_threshold_80_percent')
+  })
+
+  it('maps manual estimate risk bands to the alert-limit position', () => {
+    const manual = {
+      enabled: true,
+      baseLoad: 20_000,
+      multiplier: 2,
+      alertAtPercent: 80
+    }
+    const assess = (currentLoad: number) => assessRisk(
+      calibrated({
+        currentLoad,
+        measurementState: 'partial',
+        calibrationState: 'uncalibrated',
+        environmentConfidence: 'unverified',
+        failureReference: undefined,
+        growthReserve: undefined,
+        manualCalibration: manual
+      })
+    )
+
+    // Estimated limit = 40,000; alert limit = 32,000.
+    expect(assess(19_000).state).toBe('normal')       // 59.375% of alert
+    expect(assess(19_200).state).toBe('long')         // 60%
+    expect(assess(25_600).state).toBe('organize')     // 80%
+    expect(assess(32_000).state).toBe('high')         // 100%
+  })
+
+  it('keeps manual estimates unknown when no current chat load is available', () => {
+    const result = assessRisk(
+      calibrated({
+        currentLoad: 0,
+        measurementState: 'partial',
+        calibrationState: 'uncalibrated',
+        failureReference: undefined,
+        manualCalibration: {
+          enabled: true,
+          baseLoad: 20_000,
+          multiplier: 2,
+          alertAtPercent: 80
+        }
+      })
+    )
+    expect(result.state).toBe('unknown')
+  })
+
 })

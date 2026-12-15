@@ -183,7 +183,7 @@ export async function prepareHistoryWithBrowserInput(
   signal: AbortSignal,
   report: (phase: 'up' | 'down' | 'settle' | 'done') => void,
   doc: Document = document
-): Promise<void> {
+): Promise<HTMLElement> {
   const surface = findAutoScrollSurface(doc)
   if (!surface) throw new Error('auto_scroll_no_timeline')
   const initialPath = location.pathname
@@ -233,6 +233,7 @@ export async function prepareHistoryWithBrowserInput(
     report('down')
     await runWheelPass('down', surface, wheel, wait, ensureUninterrupted)
     report('done')
+    return surface
   } finally {
     doc.removeEventListener('pointerdown', rejectOnInterruption, true)
     doc.removeEventListener('keydown', rejectOnInterruption, true)

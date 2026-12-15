@@ -11,6 +11,7 @@ import type {
   EnvironmentSignature,
   FailureReferenceQuality,
   MessageRecord,
+  ManualCalibrationSettings,
   PersistedConversationLedger,
   RiskState,
   TurnGrowthSample,
@@ -23,6 +24,7 @@ export interface ExtensionSettings {
   privacyConsentVersion?: number
   privacyConsentedAt?: number
   privacyConsentDismissedAt?: number
+  manualCalibration?: ManualCalibrationSettings
 }
 
 export interface PersistedState {
@@ -41,7 +43,7 @@ export interface LocalStorageArea {
 
 const STATE_KEY = 'conversationGuardState'
 const DEFAULT_GENERATION_ID = 'default-generation'
-export const CURRENT_SCHEMA_VERSION = 10
+export const CURRENT_SCHEMA_VERSION = 11
 export const REQUIRED_PRIVACY_CONSENT_VERSION = 1
 const MAX_PERSISTED_LEDGERS = 12
 const MAX_EVIDENCE_SAMPLES = 24
@@ -68,7 +70,8 @@ export async function loadState(storage: LocalStorageArea): Promise<PersistedSta
     installSalt: createInstallSalt(),
     settings: {
       enabled: true,
-      generationId: DEFAULT_GENERATION_ID
+      generationId: DEFAULT_GENERATION_ID,
+      manualCalibration: defaultManualCalibration()
     },
     generations: [createInitialGeneration(DEFAULT_GENERATION_ID, now)],
     ledgers: {},
@@ -215,7 +218,8 @@ export async function normalizeState(raw: PersistedState): Promise<PersistedStat
     settings: {
       enabled: raw.settings?.enabled ?? true,
       generationId: activeGeneration.id,
-      ...consentSettings(raw.settings)
+      ...consentSettings(raw.settings),
+      manualCalibration: normalizeManualCalibration(raw.settings?.manualCalibration)
     },
     generations: [activeGeneration],
     ledgers: compactedLedgers,
@@ -242,7 +246,7 @@ function normalizeGeneration(
   )
 
   const turnGrowthSamples =
-    schemaVersion >= CURRENT_SCHEMA_VERSION && Array.isArray(generation.turnGrowthSamples)
+    schemaVersion >= 10 && Array.isArray(generation.turnGrowthSamples)
       ? generation.turnGrowthSamples
           .map((sample) => normalizeTurnGrowthSample(sample, generation.id))
           .filter((sample): sample is TurnGrowthSample => Boolean(sample))
@@ -727,12 +731,14 @@ export function withPrivacyConsent(
       ? {
           enabled: state.settings.enabled,
           generationId: state.settings.generationId,
+          ...(state.settings.manualCalibration ? { manualCalibration: state.settings.manualCalibration } : {}),
           privacyConsentVersion: REQUIRED_PRIVACY_CONSENT_VERSION,
           privacyConsentedAt: observedAt
         }
       : {
           enabled: state.settings.enabled,
           generationId: state.settings.generationId,
+          ...(state.settings.manualCalibration ? { manualCalibration: state.settings.manualCalibration } : {}),
           privacyConsentDismissedAt: observedAt
         }
   }
@@ -769,6 +775,25 @@ function consentSettings(
     Number.isFinite(settings.privacyConsentDismissedAt)
     ? { privacyConsentDismissedAt: settings.privacyConsentDismissedAt }
     : {}
+}
+
+export function defaultManualCalibration(): ManualCalibrationSettings {
+  return { enabled: false, baseLoad: 0, multiplier: 2, alertAtPercent: 80 }
+}
+
+export function normalizeManualCalibration(value: unknown): ManualCalibrationSettings {
+  const raw = value && typeof value === 'object'
+    ? value as Partial<ManualCalibrationSettings>
+    : {}
+  const baseLoad = finiteNumber(raw.baseLoad) ?? 0
+  const multiplier = finiteNumber(raw.multiplier) ?? 2
+  const alertAtPercent = finiteNumber(raw.alertAtPercent) ?? 80
+  return {
+    enabled: raw.enabled === true && baseLoad > 0,
+    baseLoad: Math.round(Math.max(0, Math.min(2_000_000, baseLoad))),
+    multiplier: Math.max(1, Math.min(4, multiplier)),
+    alertAtPercent: Math.round(Math.max(50, Math.min(100, alertAtPercent)) / 5) * 5
+  }
 }
 
 function createInitialGeneration(
